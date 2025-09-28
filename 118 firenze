@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Timer RCP 115 BPM</title>
+    <!-- Caricamento di Tailwind CSS per uno stile moderno e reattivo -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Definizione del font e dello sfondo scuro per l'ambiente clinico */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1a26; /* Sfondo scuro per contrasto elevato */
+            color: white;
+        }
+
+        /* Animazione per l'indicatore del metronomo */
+        @keyframes metronomePulse {
+            0% { transform: scale(1); opacity: 0.7; }
+            50% { transform: scale(1.2); opacity: 1; }
+            100% { transform: scale(1); opacity: 0.7; }
+        }
+
+        .metronome-pulse {
+            animation: metronomePulse 0.5s infinite alternate;
+        }
+
+        /* Stili per i bottoni di azione (farmaci) */
+        .action-btn {
+            transition: all 0.2s;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.06);
+        }
+        .action-btn:hover:not(:disabled) {
+            transform: translateY(-2px);
+            opacity: 1;
+        }
+        .action-btn:disabled {
+            cursor: not-allowed;
+            opacity: 0.6;
+        }
+        
+        /* Stile specifico per il pulsante RCP iniziale */
+        #start-stop-btn {
+            transition: background-color 0.3s, transform 0.1s;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="flex flex-col items-center justify-center min-h-screen p-4">
+        <div class="w-full max-w-2xl bg-gray-900/90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-700/50">
+
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-center mb-6 text-red-500">
+                Protocollo RCP
+            </h1>
+
+            <!-- Display Metronomo e Timer -->
+            <div class="flex flex-col md:flex-row items-center justify-center mb-8 space-y-4 md:space-y-0 md:space-x-8">
+                
+                <!-- Metronomo Indicator -->
+                <div class="flex flex-col items-center">
+                    <div id="metronome-light" class="w-6 h-6 bg-green-500 rounded-full opacity-70 transition-opacity"></div>
+                    <p class="text-xs mt-2 text-gray-400">Metronomo (115 BPM)</p>
+                </div>
+
+                <!-- Timer Principale -->
+                <div class="text-center">
+                    <div id="timer-display" class="text-8xl sm:text-9xl font-mono font-bold text-yellow-400">00:00</div>
+                    <p class="text-sm mt-2 text-gray-400">Tempo Totale Trascorso</p>
+                </div>
+
+                <!-- Metronomo Toggle -->
+                <div class="flex flex-col items-center">
+                    <button id="metronome-toggle" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg action-btn" onclick="toggleMetronome()">
+                        ON
+                    </button>
+                    <p class="text-xs mt-2 text-gray-400">Click Audio</p>
+                </div>
+            </div>
+
+            <!-- Pulsante Principale RCP/STOP -->
+            <button 
+                id="start-stop-btn" 
+                class="w-full h-24 text-2xl font-black rounded-xl uppercase tracking-wider text-white bg-red-600 hover:bg-red-700 active:scale-[0.98] shadow-lg shadow-red-900/50" 
+                onclick="startCPR()">
+                INIZIA RCP
+            </button>
+            
+            <!-- Contenitore Log (Messaggi) -->
+            <div id="log-container" class="mt-6 p-4 bg-gray-800 rounded-lg text-sm max-h-40 overflow-y-auto">
+                <p class="text-gray-400">Log Eventi:</p>
+            </div>
+
+            <!-- Tasti di Azione (Farmaci e ROSC) -->
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-4 mt-6">
+                
+                <!-- Adrenalina -->
+                <button 
+                    id="adrenalina-btn" 
+                    class="action-btn bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-bold py-3 rounded-xl uppercase" 
+                    onclick="logEvent('Adrenalina')"
+                    disabled>
+                    ADRENALINA
+                </button>
+                
+                <!-- Amiodarone -->
+                <button 
+                    id="amiodarone-btn" 
+                    class="action-btn bg-purple-500 hover:bg-purple-600 text-white font-bold py-3 rounded-xl uppercase" 
+                    onclick="logEvent('Amiodarone')"
+                    disabled>
+                    AMIODARONE
+                </button>
+                
+                <!-- ROSC (Interrompe il Contatore) -->
+                <button 
+                    id="rosc-btn" 
+                    class="action-btn col-span-2 md:col-span-1 bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl uppercase text-lg" 
+                    onclick="roscStop()"
+                    disabled>
+                    ROSC
+                </button>
+
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        // Variabili Globali per lo Stato
+        let isRunning = false;
+        let secondsElapsed = 0;
+        let cprTimerInterval;
+        let metronomeInterval;
+        let isMetronomeOn = true;
+        let AudioContext = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+        
+        // Elementi DOM
+        const display = document.getElementById('timer-display');
+        const startStopBtn = document.getElementById('start-stop-btn');
+        const metronomeLight = document.getElementById('metronome-light');
+        const metronomeToggleBtn = document.getElementById('metronome-toggle');
+        const logContainer = document.getElementById('log-container');
+        const actionBtns = [
+            document.getElementById('adrenalina-btn'),
+            document.getElementById('amiodarone-btn'),
+            document.getElementById('rosc-btn')
+        ];
+        
+        // Costante per il Metronomo: 115 BPM
+        // Tempo per battito in millisecondi: (60 / 115) * 1000 ≈ 521.74 ms
+        const METRONOME_INTERVAL_MS = 522; 
+
+        /**
+         * Formatta i secondi totali in formato MM:SS.
+         * @param {number} totalSeconds - Il numero di secondi trascorsi.
+         * @returns {string} Tempo formattato (MM:SS).
+         */
+        function formatTime(totalSeconds) {
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = totalSeconds % 60;
+            const pad = (num) => String(num).padStart(2, '0');
+            return `${pad(minutes)}:${pad(seconds)}`;
+        }
+        
+        /**
+         * Aggiorna il display del timer.
+         */
+        function updateTimer() {
+            secondsElapsed++;
+            display.textContent = formatTime(secondsElapsed);
+        }
+
+        /**
+         * Genera il click del metronomo tramite Web Audio API.
+         */
+        function metronomeClick() {
+            if (!isMetronomeOn || !audioCtx) return;
+
+            // Feedback visivo (lampeggio)
+            metronomeLight.classList.add('metronome-pulse');
+            setTimeout(() => {
+                metronomeLight.classList.remove('metronome-pulse');
+            }, 200);
+
+            // Generazione del suono
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            // Impostazioni per un click breve e acuto
+            oscillator.type = 'square'; // Onda quadra per un suono nitido
+            oscillator.frequency.setValueAtTime(880, audioCtx.currentTime); // Frequenza alta (A5)
+            gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime); 
+            
+            // Dissolvenza rapida per un "click"
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.05);
+
+            oscillator.start();
+            oscillator.stop(audioCtx.currentTime + 0.05); // Suono molto breve
+        }
+
+        /**
+         * Avvia i loop di timer e metronomo.
+         */
+        function startMetronomeAndTimer() {
+            // Se non è già in esecuzione, inizializza i timer
+            if (!isRunning) {
+                // Inizializza AudioContext se non esiste
+                if (!audioCtx) {
+                    audioCtx = new AudioContext();
+                    // Assicura l'inizializzazione dopo un'interazione utente (richiesta dai browser)
+                    audioCtx.resume(); 
+                }
+                
+                isRunning = true;
+                
+                // 1. Timer principale (1 secondo)
+                cprTimerInterval = setInterval(updateTimer, 1000);
+
+                // 2. Metronomo (522ms)
+                if (isMetronomeOn) {
+                    metronomeInterval = setInterval(metronomeClick, METRONOME_INTERVAL_MS);
+                }
+                
+                // Aggiorna UI
+                startStopBtn.textContent = 'RCP IN CORSO...';
+                startStopBtn.classList.remove('bg-red-600', 'hover:bg-red-700', 'shadow-red-900/50');
+                startStopBtn.classList.add('bg-gray-600', 'hover:bg-gray-700', 'shadow-gray-900/50');
+                
+                actionBtns.forEach(btn => btn.disabled = false);
+            }
+        }
+        
+        /**
+         * Ferma i loop di timer e metronomo.
+         * @param {string} reason - Il motivo dello stop (e.g., 'ROSC' o 'Manuale').
+         */
+        function stopMetronomeAndTimer(reason) {
+            if (isRunning) {
+                isRunning = false;
+                
+                // Pulisce gli intervalli
+                clearInterval(cprTimerInterval);
+                clearInterval(metronomeInterval);
+
+                // Disabilita bottoni di azione
+                actionBtns.forEach(btn => btn.disabled = true);
+                
+                // Aggiorna UI
+                startStopBtn.textContent = reason === 'ROSC' ? 'ROSC CONFERMATO' : 'INIZIA RCP';
+                startStopBtn.classList.remove('bg-gray-600', 'hover:bg-gray-700', 'shadow-gray-900/50');
+                startStopBtn.classList.add('bg-red-600', 'hover:bg-red-700', 'shadow-red-900/50');
+
+                // Resetta il contatore (opzionale, ma utile per un nuovo ciclo)
+                if (reason === 'ROSC') {
+                    // Non resettiamo il tempo qui per mostrarlo come tempo finale, 
+                    // ma prepariamo il pulsante per il riavvio
+                    startStopBtn.onclick = resetAndStartCPR; 
+                }
+            }
+        }
+        
+        /**
+         * Funzione principale collegata al pulsante rosso.
+         */
+        function startCPR() {
+            startMetronomeAndTimer();
+            logEvent('Inizio RCP', true);
+            // Dopo il primo avvio, cambia la funzione del pulsante per poter forzare lo stop
+            startStopBtn.onclick = () => stopMetronomeAndTimer('Stop Manuale');
+        }
+        
+        /**
+         * Funzione per il pulsante ROSC.
+         */
+        function roscStop() {
+            stopMetronomeAndTimer('ROSC');
+            logEvent('Ritorno del circolo spontaneo (ROSC)', true, 'bg-green-600/50');
+            // Il pulsante principale ora avrà la funzione di reset/restart
+        }
+
+        /**
+         * Resetta il tempo e riavvia la RCP (dopo un ROSC o stop manuale).
+         */
+        function resetAndStartCPR() {
+            secondsElapsed = 0;
+            display.textContent = formatTime(secondsElapsed);
+            logContainer.innerHTML = '<p class="text-gray-400">Log Eventi:</p>';
+            startStopBtn.onclick = startCPR; // Ripristina la funzione iniziale
+            startCPR();
+        }
+
+
+        /**
+         * Funzione per attivare/disattivare il metronomo.
+         */
+        function toggleMetronome() {
+            isMetronomeOn = !isMetronomeOn;
+            metronomeToggleBtn.textContent = isMetronomeOn ? 'ON' : 'OFF';
+            metronomeToggleBtn.classList.toggle('bg-blue-600', isMetronomeOn);
+            metronomeToggleBtn.classList.toggle('bg-gray-500', !isMetronomeOn);
+            
+            if (isRunning) {
+                // Se la RCP è in corso, gestisci il timer del metronomo
+                if (isMetronomeOn) {
+                    metronomeInterval = setInterval(metronomeClick, METRONOME_INTERVAL_MS);
+                    metronomeLight.style.backgroundColor = '#10b981'; /* Verde */
+                } else {
+                    clearInterval(metronomeInterval);
+                    metronomeLight.style.backgroundColor = '#4b5563'; /* Grigio */
+                    metronomeLight.classList.remove('metronome-pulse');
+                }
+            } else {
+                 // Se non è in corso, cambia solo il colore della luce per indicare lo stato
+                metronomeLight.style.backgroundColor = isMetronomeOn ? '#10b981' : '#4b5563';
+            }
+            logEvent(`Metronomo ${isMetronomeOn ? 'attivato' : 'disattivato'}`, true, 'text-blue-400');
+        }
+        
+        /**
+         * Registra un evento nel log.
+         * @param {string} eventName - Nome dell'evento.
+         * @param {boolean} isSystemEvent - È un evento di sistema (Start/Stop/Toggle)?
+         * @param {string} [cssClass='bg-gray-600/50'] - Classe CSS per lo sfondo del log.
+         */
+        function logEvent(eventName, isSystemEvent = false, cssClass = 'bg-gray-600/50') {
+            const time = formatTime(secondsElapsed);
+            const entry = document.createElement('p');
+            
+            let message = '';
+            
+            if (isSystemEvent) {
+                // Eventi di sistema (Start/Stop/Toggle)
+                message = `[${time}] ${eventName}`;
+            } else {
+                // Eventi farmaci
+                message = `[${time}] FARM. SOMM. - ${eventName}`;
+            }
+
+            entry.textContent = message;
+            entry.className = `p-2 my-1 rounded ${cssClass} text-white font-medium`;
+            
+            // Inserisce il nuovo evento in cima al log (LIFO)
+            logContainer.insertBefore(entry, logContainer.firstChild.nextSibling);
+
+            // Scorre in alto
+            logContainer.scrollTop = 0;
+            
+            // Ri-abilita i bottoni se è un farmaco
+            if (eventName === 'Adrenalina' || eventName === 'Amiodarone') {
+                document.getElementById(`${eventName.toLowerCase()}-btn`).disabled = true;
+                setTimeout(() => {
+                    document.getElementById(`${eventName.toLowerCase()}-btn`).disabled = !isRunning;
+                }, 100); // Breve disattivazione per evitare doppi click
+            }
+        }
+        
+        // Inizializzazione iniziale al caricamento
+        document.addEventListener('DOMContentLoaded', () => {
+            // Assicura che i bottoni di azione siano inizialmente disabilitati
+            actionBtns.forEach(btn => btn.disabled = true);
+            metronomeLight.style.backgroundColor = '#10b981'; // Inizialmente verde (ON)
+        });
+    </script>
+
+</body>
+</html>
